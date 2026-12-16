@@ -1,0 +1,69 @@
+#### Headless, CPU-only demo image for urdf_estimation_with_imus
+#### (IROS 2024: "A Robot Kinematics Model Estimation Using Inertial Sensors for On-Site
+#### Building Robotics").
+####
+#### Same base as the upstream docker/Dockerfile.test (osrf/ros:noetic-desktop-full, ROS 1 Noetic,
+#### Ubuntu 20.04, Python 3.8), but it builds the local checkout instead of cloning the
+#### v1.0.0-paperedition tag, pins the pip versions that resolve on Python 3.8, and adds a
+#### self-terminating demo that reproduces the README "Estimation Demo with rosbag":
+####   1. IMU calibration on bags/sample/twoimus_200mm_for_calibration.bag (imu_preproc.launch)
+####   2. relative pose estimation imu0 -> imu1 (extleastsq_estim_imu_relpose.py) while
+####      bags/sample/twoimus_200mm_sample.bag is played
+####   3. comparison of the final estimate with the ground truth given in the README
+####      (position [-0.200, 0, 0] m, rotation identity)
+#### It prints "[demo] RESULT: PASS|FAIL" and exits with 0|1. No GPU is needed.
+####
+#### Build (from the repository root):
+####   docker build -f docker/Dockerfile.demo -t urdf_estimation_with_imus:demo .
+####
+#### Run (about 2-4 min; ROS 1 master runs inside the container):
+####   docker run --rm --name urdfimu_demo urdf_estimation_with_imus:demo
+#### Options (environment variables, see docker/demo/run_demo.bash):
+####   -e CALIB_RATE=3.0   rosbag play rate of the calibration bag (README uses -r 3.0)
+####   -e SAMPLE_RATE=1.0  rosbag play rate of the estimation bag
+####   -e POS_TOL=0.02     max position error [m]     -e ROT_TOL_DEG=5.0  max rotation error [deg]
+####   -e DEMO_OUT=/path   directory for logs and the calibration yaml (default: a temp dir)
+####
+#### Interactive shell:
+####   docker run --rm -it --name urdfimu_shell urdf_estimation_with_imus:demo bash
+FROM osrf/ros:noetic-desktop-full
+
+SHELL ["/bin/bash", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        git \
+        python3-pip \
+        python3-catkin-tools \
+        python3-osrf-pycommon && \
+    rm -rf /var/lib/apt/lists/*
+
+### Python dependencies of pypkg/requirements.txt, pinned to the versions that resolve on
+### Python 3.8 (BinghamNLL is pinned by the upstream requirement to its dev-v1.0 tag).
+### opencv-python is listed upstream as optional and is not imported by the method; it is skipped.
+RUN pip3 install --no-cache-dir \
+        numpy==1.24.4 \
+        scipy==1.10.1 \
+        numpy-quaternion==2023.0.4 \
+        matplotlib==3.7.5 \
+        pybind11==2.13.6 \
+        "BinghamNLL @ git+https://github.com/hiroya1224/BinghamNLL.git@dev-v1.0"
+
+RUN useradd -m -s /bin/bash demo
+ENV WS=/home/demo/catkin_ws
+COPY --chown=demo:demo . ${WS}/src/urdf_estimation_with_imus
+
+### pybind11 C++ extension (imu_relpose_estim.utils._noisecov_helper), installed system-wide
+RUN pip3 install --no-cache-dir "${WS}/src/urdf_estimation_with_imus/pypkg"
+
+USER demo
+### catkin package (message generation only); at most 3 parallel jobs
+RUN source /opt/ros/noetic/setup.bash && \
+    cd ${WS} && \
+    catkin init && \
+    catkin build --no-status -j3 urdf_estimation_with_imus && \
+    echo "source ${WS}/devel/setup.bash" >> /home/demo/.bashrc
+
+WORKDIR ${WS}/src/urdf_estimation_with_imus
+CMD ["bash", "docker/demo/run_demo.bash"]
